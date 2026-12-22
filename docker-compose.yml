@@ -42,6 +42,8 @@ services:
       - ./blackbox/blackbox.yml:/etc/blackbox/blackbox.yml:ro
     ports:
       - "127.0.0.1:9115:9115" 
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
   # Reads the server's own CPU, memory and disk usage.
   node-exporter:
