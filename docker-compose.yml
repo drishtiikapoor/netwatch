@@ -32,6 +32,17 @@ services:
     depends_on:
       - prometheus
 
+  blackbox:
+    image: prom/blackbox-exporter:latest
+    container_name: blackbox
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/blackbox/blackbox.yml
+    volumes:
+      - ./blackbox/blackbox.yml:/etc/blackbox/blackbox.yml:ro
+    ports:
+      - "127.0.0.1:9115:9115" 
+
   # Reads the server's own CPU, memory and disk usage.
   node-exporter:
     image: prom/node-exporter:latest
