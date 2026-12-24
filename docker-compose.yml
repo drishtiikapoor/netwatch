@@ -62,7 +62,7 @@ services:
     ports:
       - "127.0.0.1:9093:9093"
 
-    caddy:
+  caddy:
     image: caddy:latest
     container_name: caddy
     restart: unless-stopped
