@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check YAML files
+        run: pipx run yamllint .
+
+      - name: Check Prometheus config and alert rules
+        run: docker run --rm -v "$PWD/prometheus:/etc/prometheus" --entrypoint promtool prom/prometheus:latest check config /etc/prometheus/prometheus.yml
+
+      - name: Check Alertmanager config
+        run: docker run --rm -v "$PWD/alertmanager:/etc/alertmanager" --entrypoint amtool prom/alertmanager:latest check-config /etc/alertmanager/alertmanager.yml
+
+      - name: Check docker-compose file
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
