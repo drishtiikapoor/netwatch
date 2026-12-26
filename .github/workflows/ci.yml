@@ -24,3 +24,35 @@ jobs:
         run: |
           cp .env.example .env
           docker compose config --quiet
+
+  smoke-test:
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Start the stack
+        run: |
+          cp .env.example .env
+          echo "https://discord.com/api/webhooks/0/ci-test" > alertmanager/discord_webhook
+          docker compose up -d prometheus grafana blackbox alertmanager node-exporter
+
+      - name: Wait until everything answers
+        run: |
+          for url in localhost:9090/-/ready localhost:9093/-/ready localhost:9115/metrics localhost:3000/api/health; do
+            timeout 90 bash -c "until curl -sf -o /dev/null $url; do sleep 3; done"
+            echo "$url is up"
+          done
+
+      - name: Prometheus can reach every exporter
+        run: |
+          sleep 30
+          curl -s "localhost:9090/api/v1/query?query=up" | jq -e '.data.result | length > 0 and all(.value[1] == "1")'
+
+      - name: Grafana loaded the dashboards
+        run: curl -sf -u admin:change-me "localhost:3000/api/search?query=Node%20Exporter" | jq -e 'length > 0'
+
+      - name: Show logs if something failed
+        if: failure()
+        run: docker compose logs
+
