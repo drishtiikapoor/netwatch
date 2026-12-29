@@ -1,10 +1,14 @@
+import io
 import os
+import secrets
 from contextlib import asynccontextmanager
 
 import psycopg
+import pyotp
+import qrcode
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
-from fastapi import FastAPI, HTTPException
+from fastapi import Cookie, FastAPI, HTTPException, Response
 from pydantic import BaseModel
 
 DATABASE_URL = os.environ["DATABASE_URL"]
@@ -25,6 +29,15 @@ async def lifespan(app):
                 password_hash TEXT NOT NULL
             )
         """)
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret TEXT")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled BOOLEAN NOT NULL DEFAULT false")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS sessions (
+                token TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                expires_at TIMESTAMPTZ NOT NULL
+            )
+        """)
     yield
 
 
@@ -34,6 +47,31 @@ app = FastAPI(lifespan=lifespan)
 class Credentials(BaseModel):
     username: str
     password: str
+
+
+class Login(Credentials):
+    code: str | None = None
+
+
+class Code(BaseModel):
+    code: str
+
+
+def current_user(session):
+    if session is None:
+        raise HTTPException(401, "Not logged in")
+    with db() as conn:
+        row = conn.execute(
+            """
+            SELECT users.id, users.username, users.totp_enabled
+            FROM sessions JOIN users ON users.id = sessions.user_id
+            WHERE sessions.token = %s AND sessions.expires_at > now()
+            """,
+            (session,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(401, "Not logged in")
+    return row
 
 
 @app.get("/health")
@@ -59,16 +97,66 @@ def signup(creds: Credentials):
 
 
 @app.post("/login")
-def login(creds: Credentials):
+def login(creds: Login, response: Response):
     with db() as conn:
         row = conn.execute(
-            "SELECT password_hash FROM users WHERE username = %s",
+            "SELECT id, password_hash, totp_secret, totp_enabled FROM users WHERE username = %s",
             (creds.username,),
         ).fetchone()
     if row is None:
         raise HTTPException(401, "Wrong username or password")
+    user_id, password_hash, totp_secret, totp_enabled = row
     try:
-        hasher.verify(row[0], creds.password)
+        hasher.verify(password_hash, creds.password)
     except VerifyMismatchError:
         raise HTTPException(401, "Wrong username or password")
+    if totp_enabled and not (creds.code and pyotp.TOTP(totp_secret).verify(creds.code, valid_window=1)):
+        raise HTTPException(401, "Wrong or missing 2FA code")
+    token = secrets.token_urlsafe(32)
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO sessions (token, user_id, expires_at) VALUES (%s, %s, now() + interval '8 hours')",
+            (token, user_id),
+        )
+    response.set_cookie("session", token, max_age=8 * 3600, httponly=True, secure=True, samesite="lax")
     return {"message": f"Welcome {creds.username}"}
+
+
+@app.get("/me")
+def me(session: str | None = Cookie(default=None)):
+    user_id, username, totp_enabled = current_user(session)
+    return {"username": username, "2fa": totp_enabled}
+
+
+@app.post("/logout")
+def logout(response: Response, session: str | None = Cookie(default=None)):
+    if session:
+        with db() as conn:
+            conn.execute("DELETE FROM sessions WHERE token = %s", (session,))
+    response.delete_cookie("session")
+    return {"message": "Logged out"}
+
+
+@app.post("/2fa/setup")
+def setup_2fa(session: str | None = Cookie(default=None)):
+    user_id, username, totp_enabled = current_user(session)
+    if totp_enabled:
+        raise HTTPException(400, "2FA is already on")
+    secret = pyotp.random_base32()
+    with db() as conn:
+        conn.execute("UPDATE users SET totp_secret = %s WHERE id = %s", (secret, user_id))
+    link = pyotp.TOTP(secret).provisioning_uri(name=username, issuer_name="NetWatch")
+    image = io.BytesIO()
+    qrcode.make(link).save(image)
+    return Response(image.getvalue(), media_type="image/png")
+
+
+@app.post("/2fa/enable")
+def enable_2fa(body: Code, session: str | None = Cookie(default=None)):
+    user_id, username, totp_enabled = current_user(session)
+    with db() as conn:
+        secret = conn.execute("SELECT totp_secret FROM users WHERE id = %s", (user_id,)).fetchone()[0]
+        if secret is None or not pyotp.TOTP(secret).verify(body.code, valid_window=1):
+            raise HTTPException(400, "Wrong code")
+        conn.execute("UPDATE users SET totp_enabled = true WHERE id = %s", (user_id,))
+    return {"message": "2FA is on"}

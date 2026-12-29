@@ -2,3 +2,5 @@ fastapi
 uvicorn[standard]
 psycopg[binary]
 argon2-cffi
+pyotp
+qrcode[pil]
