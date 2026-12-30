@@ -35,11 +35,11 @@ jobs:
         run: |
           cp .env.example .env
           echo "https://discord.com/api/webhooks/0/ci-test" > alertmanager/discord_webhook
-          docker compose up -d prometheus grafana blackbox alertmanager node-exporter
+          docker compose up -d --build prometheus grafana blackbox alertmanager node-exporter db app
 
       - name: Wait until everything answers
         run: |
-          for url in localhost:9090/-/ready localhost:9093/-/ready localhost:9115/metrics localhost:3000/api/health; do
+          for url in localhost:9090/-/ready localhost:9093/-/ready localhost:9115/metrics localhost:3000/api/health localhost:8000/health; do
             timeout 90 bash -c "until curl -sf -o /dev/null $url; do sleep 3; done"
             echo "$url is up"
           done
@@ -51,6 +51,15 @@ jobs:
 
       - name: Grafana loaded the dashboards
         run: curl -sf -u admin:change-me "localhost:3000/api/search?query=Node%20Exporter" | jq -e 'length > 0'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Test the login app
+        run: |
+          pip install -r tests/requirements.txt
+          pytest -v tests
 
       - name: Show logs if something failed
         if: failure()

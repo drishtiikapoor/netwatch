@@ -38,6 +38,12 @@ async def lifespan(app):
                 expires_at TIMESTAMPTZ NOT NULL
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS failed_logins (
+                username TEXT NOT NULL,
+                at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        """)
     yield
 
 
@@ -96,24 +102,38 @@ def signup(creds: Credentials):
     return {"message": "Account created"}
 
 
+def failed_login(username, message):
+    with db() as conn:
+        conn.execute("DELETE FROM failed_logins WHERE at < now() - interval '1 day'")
+        conn.execute("INSERT INTO failed_logins (username) VALUES (%s)", (username,))
+    raise HTTPException(401, message)
+
+
 @app.post("/login")
 def login(creds: Login, response: Response):
     with db() as conn:
+        tries = conn.execute(
+            "SELECT count(*) FROM failed_logins WHERE username = %s AND at > now() - interval '15 minutes'",
+            (creds.username,),
+        ).fetchone()[0]
         row = conn.execute(
             "SELECT id, password_hash, totp_secret, totp_enabled FROM users WHERE username = %s",
             (creds.username,),
         ).fetchone()
+    if tries >= 5:
+        raise HTTPException(429, "Too many failed logins. Try again in 15 minutes")
     if row is None:
-        raise HTTPException(401, "Wrong username or password")
+        failed_login(creds.username, "Wrong username or password")
     user_id, password_hash, totp_secret, totp_enabled = row
     try:
         hasher.verify(password_hash, creds.password)
     except VerifyMismatchError:
-        raise HTTPException(401, "Wrong username or password")
+        failed_login(creds.username, "Wrong username or password")
     if totp_enabled and not (creds.code and pyotp.TOTP(totp_secret).verify(creds.code, valid_window=1)):
-        raise HTTPException(401, "Wrong or missing 2FA code")
+        failed_login(creds.username, "Wrong or missing 2FA code")
     token = secrets.token_urlsafe(32)
     with db() as conn:
+        conn.execute("DELETE FROM failed_logins WHERE username = %s", (creds.username,))
         conn.execute(
             "INSERT INTO sessions (token, user_id, expires_at) VALUES (%s, %s, now() + interval '8 hours')",
             (token, user_id),
