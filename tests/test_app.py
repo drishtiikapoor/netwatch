@@ -105,3 +105,8 @@ def test_2fa():
 
     assert login(name).status_code == 401
     assert login(name, code=code.now()).status_code == 200
+
+
+def test_github_callback_needs_matching_state():
+    r = httpx.get(f"{BASE}/auth/github/callback", params={"code": "x", "state": "made-up"})
+    assert r.status_code == 400
