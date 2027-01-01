@@ -4,7 +4,7 @@ NetWatch watches my network and my server, and messages me on Discord when somet
 
 It runs on one AWS EC2 server. Prometheus checks targets every 15 seconds, Grafana shows the results, and Alertmanager sends the alerts. In front of Grafana sits a login app I wrote in FastAPI, with passwords, 2FA codes and "Log in with GitHub". Every push to `main` is tested and deployed automatically.
 
-![Checks dashboard](docs/screenshots/dashboard.png)
+![Server dashboard in Grafana](docs/screenshots/dashboard.png)
 
 ## What it checks
 

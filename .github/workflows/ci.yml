@@ -55,7 +55,7 @@ jobs:
       - name: Grafana loaded the dashboards
         run: curl -sf -u admin:change-me "localhost:3000/api/search?query=Node%20Exporter" | jq -e 'length > 0'
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
 
@@ -79,7 +79,7 @@ jobs:
       INSTANCE: ${{ secrets.EC2_INSTANCE_ID }}
     steps:
       - name: Get a temporary AWS badge
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v5
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ap-southeast-2
