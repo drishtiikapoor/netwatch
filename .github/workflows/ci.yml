@@ -20,6 +20,9 @@ jobs:
       - name: Check Alertmanager config
         run: docker run --rm -v "$PWD/alertmanager:/etc/alertmanager" --entrypoint amtool prom/alertmanager:latest check-config /etc/alertmanager/alertmanager.yml
 
+      - name: Check Caddyfile
+        run: docker run --rm -e DOMAIN=example.com -v "$PWD/caddy:/etc/caddy" caddy:latest caddy validate --config /etc/caddy/Caddyfile
+
       - name: Check docker-compose file
         run: |
           cp .env.example .env

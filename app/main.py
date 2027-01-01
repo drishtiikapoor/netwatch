@@ -11,13 +11,14 @@ import qrcode
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from fastapi import Cookie, FastAPI, HTTPException, Response
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 GITHUB_CLIENT_ID = os.environ.get("GITHUB_CLIENT_ID", "")
 GITHUB_CLIENT_SECRET = os.environ.get("GITHUB_CLIENT_SECRET", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "http://localhost:8000")
+ALLOW_SIGNUP = os.environ.get("ALLOW_SIGNUP") == "true"
 hasher = PasswordHasher()
 
 
@@ -54,7 +55,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(lifespan=lifespan)
+app = FastAPI(lifespan=lifespan, root_path=os.environ.get("ROOT_PATH", ""))
 
 
 class Credentials(BaseModel):
@@ -106,6 +107,8 @@ def health():
 
 @app.post("/signup", status_code=201)
 def signup(creds: Credentials):
+    if not ALLOW_SIGNUP:
+        raise HTTPException(403, "Sign up is closed")
     if len(creds.password) < 12:
         raise HTTPException(400, "Password must be at least 12 characters")
     try:
@@ -183,6 +186,8 @@ def github_callback(code: str = "", state: str = "", oauth_state: str | None = C
     with db() as conn:
         row = conn.execute("SELECT id FROM users WHERE github_id = %s", (github_user["id"],)).fetchone()
         if row is None:
+            if not ALLOW_SIGNUP:
+                raise HTTPException(403, "Sign up is closed")
             try:
                 row = conn.execute(
                     "INSERT INTO users (username, password_hash, github_id) VALUES (%s, %s, %s) RETURNING id",
@@ -191,10 +196,24 @@ def github_callback(code: str = "", state: str = "", oauth_state: str | None = C
             except psycopg.errors.UniqueViolation:
                 raise HTTPException(409, "Username already taken")
 
-    response = RedirectResponse("/me")
+    response = RedirectResponse("/")
     response.delete_cookie("oauth_state")
     start_session(response, row[0])
     return response
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page():
+    return LOGIN_PAGE
+
+
+@app.get("/verify")
+def verify(session: str | None = Cookie(default=None)):
+    try:
+        user_id, username, totp_enabled = current_user(session)
+    except HTTPException:
+        return RedirectResponse(f"{PUBLIC_URL}/login", status_code=302)
+    return Response(headers={"X-User": username})
 
 
 @app.get("/me")
@@ -235,3 +254,41 @@ def enable_2fa(body: Code, session: str | None = Cookie(default=None)):
             raise HTTPException(400, "Wrong code")
         conn.execute("UPDATE users SET totp_enabled = true WHERE id = %s", (user_id,))
     return {"message": "2FA is on"}
+
+
+LOGIN_PAGE = """<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NetWatch login</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 320px; margin: 15vh auto; padding: 0 16px; }
+  input, button, a { display: block; width: 100%; box-sizing: border-box; margin: 8px 0; padding: 10px; font-size: 16px; }
+  a { text-align: center; color: inherit; border: 1px solid; border-radius: 4px; text-decoration: none; }
+  #msg { color: #c00; }
+</style>
+<h1>NetWatch</h1>
+<form id="form">
+  <input name="username" placeholder="Username" autocomplete="username" required>
+  <input name="password" type="password" placeholder="Password" autocomplete="current-password" required>
+  <input name="code" placeholder="2FA code" inputmode="numeric" autocomplete="one-time-code">
+  <button>Log in</button>
+</form>
+<p id="msg"></p>
+<a href="auth/github">Log in with GitHub</a>
+<script>
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const body = Object.fromEntries(new FormData(form));
+    if (!body.code) body.code = null;
+    const r = await fetch("login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (r.ok) location = "/";
+    else msg.textContent = (await r.json()).detail;
+  };
+</script>
+</html>
+"""

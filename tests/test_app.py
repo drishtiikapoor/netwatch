@@ -110,3 +110,22 @@ def test_2fa():
 def test_github_callback_needs_matching_state():
     r = httpx.get(f"{BASE}/auth/github/callback", params={"code": "x", "state": "made-up"})
     assert r.status_code == 400
+
+
+def test_verify_sends_strangers_to_the_login_page():
+    r = httpx.get(f"{BASE}/verify")
+    assert r.status_code == 302
+    assert r.headers["location"].endswith("/login")
+
+
+def test_verify_lets_logged_in_users_through():
+    name = new_user()
+    r = httpx.get(f"{BASE}/verify", headers=session(login(name)))
+    assert r.status_code == 200
+    assert r.headers["x-user"] == name
+
+
+def test_login_page_loads():
+    r = httpx.get(f"{BASE}/login")
+    assert r.status_code == 200
+    assert "<form" in r.text
